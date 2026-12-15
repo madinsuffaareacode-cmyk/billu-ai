@@ -56,12 +56,19 @@ export default function Home() {
   const [explainWithImages, setExplainWithImages] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showPosterMaker, setShowPosterMaker] = useState(false);
-  const [posterTitle, setPosterTitle] = useState("YOUR BIG IDEA STARTS HERE");
-  const [posterSubtitle, setPosterSubtitle] = useState("Dream big. Start small. Keep going.");
-  const [posterFooter, setPosterFooter] = useState("BILLU AI");
+  const [posterTitle, setPosterTitle] = useState("MAKE YOUR NEXT BIG MOVE");
+  const [posterSubtitle, setPosterSubtitle] = useState("A great idea deserves to be seen.");
+  const [posterFooter, setPosterFooter] = useState("YOUR BRAND");
   const [posterFormat, setPosterFormat] = useState("portrait");
-  const [posterTheme, setPosterTheme] = useState("blue");
+  const [posterTheme, setPosterTheme] = useState("midnight");
+  const [posterTemplate, setPosterTemplate] = useState("modern");
+  const [posterFont, setPosterFont] = useState("Arial");
+  const [posterBackground, setPosterBackground] = useState<string | null>(null);
+  const [posterLogo, setPosterLogo] = useState<string | null>(null);
+  const [posterOverlay, setPosterOverlay] = useState(55);
   const posterCanvasRef = useRef<HTMLCanvasElement>(null);
+  const posterBackgroundInputRef = useRef<HTMLInputElement>(null);
+  const posterLogoInputRef = useRef<HTMLInputElement>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -76,107 +83,92 @@ export default function Home() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dimensions = posterFormat === "square"
-      ? [1080, 1080]
-      : posterFormat === "landscape"
-      ? [1350, 1080]
-      : [1080, 1350];
-    canvas.width = dimensions[0];
-    canvas.height = dimensions[1];
-
-    const palettes: Record<string, string[]> = {
-      blue: ["#071a45", "#1459c7", "#55d6ff"],
-      purple: ["#1c0b3b", "#7138c8", "#f0a6ff"],
-      orange: ["#40140c", "#d65b22", "#ffd166"],
-      green: ["#062e2a", "#13866e", "#9af5c5"],
+    const sizes: Record<string, [number, number]> = {
+      portrait: [1080, 1350], square: [1080, 1080], landscape: [1350, 1080], story: [1080, 1920], thumbnail: [1280, 720],
     };
-    const [dark, bright, accent] = palettes[posterTheme] || palettes.blue;
-    const w = canvas.width;
-    const h = canvas.height;
+    const [w, h] = sizes[posterFormat] || sizes.portrait;
+    canvas.width = w; canvas.height = h;
 
-    const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, dark);
-    bg.addColorStop(1, bright);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
+    const palettes: Record<string, [string, string, string]> = {
+      midnight: ["#071426", "#123d72", "#68e1fd"], royal: ["#190b36", "#5926a5", "#f5c7ff"], sunset: ["#40120d", "#c84b24", "#ffd166"], emerald: ["#052e2b", "#087e68", "#9af5c5"], mono: ["#090909", "#343434", "#ffffff"],
+    };
+    const [dark, bright, accent] = palettes[posterTheme] || palettes.midnight;
 
-    ctx.globalAlpha = 0.18;
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.arc(w * 0.88, h * 0.13, w * 0.28, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(w * 0.08, h * 0.88, w * 0.32, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 5;
-    ctx.strokeRect(48, 48, w - 96, h - 96);
-    ctx.fillStyle = accent;
-    ctx.fillRect(88, h * 0.22, 110, 10);
-
-    const title = posterTitle.trim() || "YOUR TITLE HERE";
-    const subtitle = posterSubtitle.trim();
-    const maxWidth = w - 176;
-    let fontSize = posterFormat === "landscape" ? 84 : 92;
-    const words = title.split(/\s+/);
-    const lines: string[] = [];
-    let line = "";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    while (fontSize > 48) {
-      ctx.font = `800 ${fontSize}px Arial, sans-serif`;
-      lines.length = 0;
-      line = "";
-      for (const word of words) {
-        const test = line ? `${line} ${word}` : word;
-        if (ctx.measureText(test).width > maxWidth && line) {
-          lines.push(line);
-          line = word;
-        } else line = test;
+    const paint = (photo?: HTMLImageElement, logo?: HTMLImageElement) => {
+      const gradient = ctx.createLinearGradient(0, 0, w, h);
+      gradient.addColorStop(0, dark); gradient.addColorStop(1, bright);
+      ctx.fillStyle = gradient; ctx.fillRect(0, 0, w, h);
+      if (photo) {
+        const scale = Math.max(w / photo.width, h / photo.height);
+        const sw = photo.width * scale, sh = photo.height * scale;
+        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+        ctx.drawImage(photo, (w - sw) / 2, (h - sh) / 2, sw, sh); ctx.restore();
+        ctx.fillStyle = `rgba(3,8,20,${posterOverlay / 100})`; ctx.fillRect(0, 0, w, h);
       }
-      if (line) lines.push(line);
-      if (lines.length <= (posterFormat === "landscape" ? 3 : 5)) break;
-      fontSize -= 4;
-    }
+      const margin = Math.round(w * 0.075);
+      if (posterTemplate === "frame") {
+        ctx.strokeStyle = accent; ctx.lineWidth = Math.max(3, w * 0.004); ctx.strokeRect(margin * .65, margin * .65, w - margin * 1.3, h - margin * 1.3);
+      }
+      if (posterTemplate === "glow" || posterTemplate === "modern") {
+        const glow = ctx.createRadialGradient(w * .82, h * .16, 10, w * .82, h * .16, w * .65);
+        glow.addColorStop(0, accent + "66"); glow.addColorStop(1, accent + "00");
+        ctx.fillStyle = glow; ctx.fillRect(0, 0, w, h);
+      }
+      ctx.textAlign = "left"; ctx.textBaseline = "top";
+      const maxWidth = w - margin * 2;
+      const title = posterTitle.trim() || "YOUR TITLE HERE";
+      let fontSize = Math.round(w * (posterFormat === "thumbnail" ? .085 : .09));
+      const maxLines = posterFormat === "thumbnail" ? 3 : 5;
+      let lines: string[] = [];
+      while (fontSize >= 38) {
+        ctx.font = `900 ${fontSize}px ${posterFont}, sans-serif`;
+        lines = []; let line = "";
+        for (const word of title.split(/\s+/)) {
+          const test = line ? `${line} ${word}` : word;
+          if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = word; } else line = test;
+        }
+        if (line) lines.push(line);
+        if (lines.length <= maxLines) break;
+        fontSize -= 4;
+      }
+      const titleY = posterTemplate === "bottom" ? h * .53 : h * .31;
+      if (posterTemplate === "minimal") ctx.fillStyle = accent; else ctx.fillStyle = "#ffffff";
+      ctx.font = `900 ${fontSize}px ${posterFont}, sans-serif`;
+      ctx.shadowColor = "rgba(0,0,0,.35)"; ctx.shadowBlur = 18;
+      lines.forEach((line, i) => ctx.fillText(line, margin, titleY + i * fontSize * 1.12, maxWidth));
+      ctx.shadowBlur = 0;
+      const subY = titleY + lines.length * fontSize * 1.12 + 30;
+      ctx.fillStyle = "rgba(255,255,255,.92)";
+      const subSize = Math.round(w * .032); ctx.font = `500 ${subSize}px ${posterFont}, sans-serif`;
+      let subLine = "", y = subY;
+      for (const word of posterSubtitle.split(/\s+/)) {
+        const test = subLine ? `${subLine} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && subLine) { ctx.fillText(subLine, margin, y, maxWidth); y += subSize * 1.55; subLine = word; } else subLine = test;
+      }
+      if (subLine) ctx.fillText(subLine, margin, y, maxWidth);
+      ctx.fillStyle = accent; ctx.fillRect(margin, Math.min(h - margin - 75, titleY - 28), Math.max(70, w * .12), 8);
+      ctx.font = `800 ${Math.round(w * .025)}px ${posterFont}, sans-serif`; ctx.fillText(posterFooter.toUpperCase(), margin, h - margin - 48, maxWidth);
+      if (logo) { const max = w * .16; const scale = Math.min(max / logo.width, max / logo.height); const lw = logo.width * scale, lh = logo.height * scale; ctx.drawImage(logo, w - margin - lw, margin, lw, lh); }
+      ctx.font = `${Math.round(w * .014)}px Arial`; ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.textAlign = "right"; ctx.fillText("MADE WITH BILLU AI", w - margin, h - margin - 12);
+    };
 
-    const titleY = posterFormat === "landscape" ? h * 0.31 : h * 0.34;
-    ctx.fillStyle = "#ffffff";
-    ctx.font = `800 ${fontSize}px Arial, sans-serif`;
-    lines.forEach((item, i) => ctx.fillText(item, 88, titleY + i * (fontSize * 1.16), maxWidth));
+    const photo = new window.Image(); const logo = new window.Image();
+    let photoReady = !posterBackground, logoReady = !posterLogo;
+    const render = () => { if (photoReady && logoReady) paint(posterBackground ? photo : undefined, posterLogo ? logo : undefined); };
+    if (posterBackground) { photo.onload = () => { photoReady = true; render(); }; photo.onerror = () => { photoReady = true; render(); }; photo.src = posterBackground; }
+    if (posterLogo) { logo.onload = () => { logoReady = true; render(); }; logo.onerror = () => { logoReady = true; render(); }; logo.src = posterLogo; }
+    render();
+  }, [showPosterMaker, posterTitle, posterSubtitle, posterFooter, posterFormat, posterTheme, posterTemplate, posterFont, posterBackground, posterLogo, posterOverlay]);
 
-    const subtitleY = titleY + lines.length * (fontSize * 1.16) + 46;
-    ctx.fillStyle = "#e8efff";
-    ctx.font = `400 ${posterFormat === "landscape" ? 34 : 38}px Arial, sans-serif`;
-    const subWords = subtitle.split(/\s+/);
-    let subLine = "";
-    let subY = subtitleY;
-    for (const word of subWords) {
-      const test = subLine ? `${subLine} ${word}` : word;
-      if (ctx.measureText(test).width > maxWidth && subLine) {
-        ctx.fillText(subLine, 90, subY, maxWidth);
-        subY += 52;
-        subLine = word;
-      } else subLine = test;
-    }
-    if (subLine) ctx.fillText(subLine, 90, subY, maxWidth);
-
-    ctx.fillStyle = accent;
-    ctx.font = "700 28px Arial, sans-serif";
-    ctx.fillText((posterFooter.trim() || "BILLU AI").toUpperCase(), 90, h - 135);
-    ctx.fillStyle = "rgba(255,255,255,.55)";
-    ctx.font = "22px Arial, sans-serif";
-    ctx.fillText("DESIGNED WITH BILLU AI", 90, h - 92);
-  }, [showPosterMaker, posterTitle, posterSubtitle, posterFooter, posterFormat, posterTheme]);
+  function readPosterImage(file: File, setter: (value: string | null) => void) {
+    if (!file.type.startsWith("image/")) { alert("Please choose an image file."); return; }
+    if (file.size > 8 * 1024 * 1024) { alert("Image must be smaller than 8 MB."); return; }
+    const reader = new FileReader(); reader.onload = () => setter(typeof reader.result === "string" ? reader.result : null); reader.readAsDataURL(file);
+  }
 
   function downloadPoster() {
-    const canvas = posterCanvasRef.current;
-    if (!canvas) return;
-    const link = document.createElement("a");
-    link.download = "billu-ai-poster.png";
-    link.href = canvas.toDataURL("image/png");
-    link.click();
+    const canvas = posterCanvasRef.current; if (!canvas) return;
+    const link = document.createElement("a"); link.download = "billu-ai-poster.png"; link.href = canvas.toDataURL("image/png"); link.click();
   }
 
   function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
@@ -673,20 +665,9 @@ export default function Home() {
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/><path d="M8 7h8M8 11h8"/></svg></span>
                       <span>Study and learn</span>
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowPlusMenu(false);
-                        setShowPosterMaker(true);
-                      }}
-                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
-                    >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h7M7 16h10"/></svg>
-                      </span>
-                      <span className="flex-1">Create Poster</span>
-                      <span className="text-[10px] text-emerald-300">FREE</span>
+                    <button type="button" onClick={() => { setShowPlusMenu(false); setShowPosterMaker(true); }} className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">✦</span>
+                      <span className="flex-1">Professional Poster Maker</span><span className="text-[10px] text-emerald-300">FREE</span>
                     </button>
                   </div>
                 )}
@@ -716,53 +697,33 @@ export default function Home() {
       </main>
 
       {showPosterMaker && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
-          <div className="w-full max-w-5xl max-h-[94vh] overflow-y-auto rounded-3xl border border-white/15 bg-[#101a2d] p-5 shadow-2xl">
-            <div className="mb-5 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-2xl font-bold">Free Poster Maker</h2>
-                <p className="mt-1 text-sm text-slate-400">Create and download a poster — no paid API required.</p>
-              </div>
-              <button type="button" onClick={() => setShowPosterMaker(false)} className="rounded-xl bg-white/10 px-3 py-2 text-xl hover:bg-white/20" aria-label="Close poster maker">×</button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-              <div className="space-y-4">
-                <label className="block text-sm font-medium text-slate-200">Poster title
-                  <textarea value={posterTitle} onChange={(e) => setPosterTitle(e.target.value)} rows={3} maxLength={100} className="mt-2 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white outline-none focus:border-blue-400" placeholder="Enter your poster title" />
-                </label>
-                <label className="block text-sm font-medium text-slate-200">Subtitle / details
-                  <textarea value={posterSubtitle} onChange={(e) => setPosterSubtitle(e.target.value)} rows={3} maxLength={180} className="mt-2 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white outline-none focus:border-blue-400" placeholder="Add a short description" />
-                </label>
-                <label className="block text-sm font-medium text-slate-200">Footer / brand name
-                  <input value={posterFooter} onChange={(e) => setPosterFooter(e.target.value)} maxLength={35} className="mt-2 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white outline-none focus:border-blue-400" />
-                </label>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-3 backdrop-blur-md">
+          <div className="w-full max-w-6xl max-h-[95vh] overflow-y-auto rounded-3xl border border-white/15 bg-[#101a2d] p-4 md:p-6 shadow-2xl">
+            <div className="mb-5 flex items-center justify-between"><div><h2 className="text-2xl font-bold">Professional Poster Maker</h2><p className="text-sm text-slate-400 mt-1">Free design studio · Your photos · No paid API</p></div><button type="button" onClick={() => setShowPosterMaker(false)} className="rounded-xl bg-white/10 px-3 py-2 text-xl">×</button></div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="space-y-3">
+                <label className="block text-sm text-slate-200">Poster title<textarea value={posterTitle} onChange={e => setPosterTitle(e.target.value)} rows={3} maxLength={120} className="mt-1 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white" placeholder="ನಿಮ್ಮ ಪೋಸ್ಟರ್ ಶೀರ್ಷಿಕೆ" /></label>
+                <label className="block text-sm text-slate-200">Subtitle / details<textarea value={posterSubtitle} onChange={e => setPosterSubtitle(e.target.value)} rows={3} maxLength={220} className="mt-1 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white" placeholder="Poster details" /></label>
+                <label className="block text-sm text-slate-200">Brand / footer<input value={posterFooter} onChange={e => setPosterFooter(e.target.value)} maxLength={40} className="mt-1 w-full rounded-xl border border-white/15 bg-black/25 p-3 text-white" /></label>
                 <div className="grid grid-cols-2 gap-3">
-                  <label className="block text-sm text-slate-200">Size
-                    <select value={posterFormat} onChange={(e) => setPosterFormat(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#17243b] p-3 text-white">
-                      <option value="portrait">Portrait</option>
-                      <option value="square">Square</option>
-                      <option value="landscape">Landscape</option>
-                    </select>
-                  </label>
-                  <label className="block text-sm text-slate-200">Theme
-                    <select value={posterTheme} onChange={(e) => setPosterTheme(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#17243b] p-3 text-white">
-                      <option value="blue">Ocean blue</option>
-                      <option value="purple">Royal purple</option>
-                      <option value="orange">Sunset orange</option>
-                      <option value="green">Emerald green</option>
-                    </select>
-                  </label>
+                  <label className="text-sm text-slate-200">Format<select value={posterFormat} onChange={e => setPosterFormat(e.target.value)} className="mt-1 w-full rounded-xl bg-[#1b2940] p-3"><option value="portrait">Portrait</option><option value="square">Square</option><option value="landscape">Landscape</option><option value="story">Story 9:16</option><option value="thumbnail">YouTube Thumbnail</option></select></label>
+                  <label className="text-sm text-slate-200">Theme<select value={posterTheme} onChange={e => setPosterTheme(e.target.value)} className="mt-1 w-full rounded-xl bg-[#1b2940] p-3"><option value="midnight">Midnight Blue</option><option value="royal">Royal Purple</option><option value="sunset">Sunset</option><option value="emerald">Emerald</option><option value="mono">Black & White</option></select></label>
+                  <label className="text-sm text-slate-200">Layout<select value={posterTemplate} onChange={e => setPosterTemplate(e.target.value)} className="mt-1 w-full rounded-xl bg-[#1b2940] p-3"><option value="modern">Modern Glow</option><option value="frame">Classic Frame</option><option value="minimal">Minimal</option><option value="bottom">Bold Bottom</option></select></label>
+                  <label className="text-sm text-slate-200">Font<select value={posterFont} onChange={e => setPosterFont(e.target.value)} className="mt-1 w-full rounded-xl bg-[#1b2940] p-3"><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="Trebuchet MS">Trebuchet</option><option value="Verdana">Verdana</option></select></label>
                 </div>
-                <button type="button" onClick={downloadPoster} className="w-full rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-3 font-semibold shadow-lg transition hover:brightness-110">
-                  ↓ Download Poster (PNG)
-                </button>
-                <p className="text-xs leading-5 text-slate-400">This free version creates a designed poster from your text and selected theme directly in your browser. AI-generated photos/backgrounds are not included, so no paid image-generation API is used.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <button type="button" onClick={() => posterBackgroundInputRef.current?.click()} className="rounded-xl border border-white/15 bg-white/5 p-3 text-sm hover:bg-white/10">＋ Add background photo</button>
+                  <button type="button" onClick={() => posterLogoInputRef.current?.click()} className="rounded-xl border border-white/15 bg-white/5 p-3 text-sm hover:bg-white/10">＋ Add logo</button>
+                  <input ref={posterBackgroundInputRef} type="file" accept="image/*" className="hidden" onChange={e => { const f=e.target.files?.[0]; if(f) readPosterImage(f,setPosterBackground); e.target.value=""; }} />
+                  <input ref={posterLogoInputRef} type="file" accept="image/*" className="hidden" onChange={e => { const f=e.target.files?.[0]; if(f) readPosterImage(f,setPosterLogo); e.target.value=""; }} />
+                </div>
+                {posterBackground && <button type="button" onClick={() => setPosterBackground(null)} className="text-xs text-rose-300">Remove background photo</button>}
+                {posterLogo && <button type="button" onClick={() => setPosterLogo(null)} className="ml-4 text-xs text-rose-300">Remove logo</button>}
+                {posterBackground && <label className="block text-sm text-slate-300">Photo dark overlay: {posterOverlay}%<input type="range" min="0" max="85" value={posterOverlay} onChange={e => setPosterOverlay(Number(e.target.value))} className="mt-2 w-full" /></label>}
+                <button type="button" onClick={downloadPoster} className="w-full rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-3 font-semibold shadow-lg hover:brightness-110">↓ Download high-resolution PNG</button>
+                <p className="text-xs leading-5 text-slate-400">Runs in your browser. Your uploaded photos and logo are used locally. No paid image-generation API is required. This version designs posters; it does not generate new AI photos.</p>
               </div>
-
-              <div className="flex min-h-[360px] items-center justify-center rounded-2xl border border-white/10 bg-black/25 p-3">
-                <canvas ref={posterCanvasRef} className="max-h-[65vh] w-auto max-w-full rounded-lg shadow-2xl" aria-label="Poster preview" />
-              </div>
+              <div className="flex min-h-[420px] items-center justify-center rounded-2xl border border-white/10 bg-black/30 p-3"><canvas ref={posterCanvasRef} className="max-h-[72vh] max-w-full w-auto rounded-lg shadow-2xl" aria-label="Poster preview" /></div>
             </div>
           </div>
         </div>
