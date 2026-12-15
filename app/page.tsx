@@ -1,9 +1,17 @@
 
 "use client";
 
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect, useRef } from "react";
+import type { FormEvent, ChangeEvent } from "react";
+import { Geist } from "next/font/google";
 import Image from "next/image";
 import ReactMarkdown from "react-markdown";
+
+type UploadedFile = {
+  name: string;
+  mimeType: string;
+  data: string;
+};
 
 type Message = {
   role: "user" | "assistant";
@@ -15,22 +23,97 @@ type Message = {
   }[];
 };
 
+const geist = Geist({
+  subsets: ["latin"],
+  display: "swap",
+});
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Could not read file."));
+      }
+    };
+
+    reader.onerror = () => reject(new Error("File reading failed."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function Home() {
   const [intro, setIntro] = useState(true);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [explainWithImages, setExplainWithImages] = useState(false);
+  const [showPlusMenu, setShowPlusMenu] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => setIntro(false), 4300);
     return () => clearTimeout(timer);
   }, []);
 
+  function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    const newFiles = Array.from(e.target.files || []);
+
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "application/pdf",
+    ];
+
+    const validFiles: File[] = [];
+    const errors: string[] = [];
+
+    for (const file of newFiles) {
+      if (!allowedTypes.includes(file.type)) {
+        errors.push(`${file.name}: Only JPG, PNG, WEBP and PDF are supported.`);
+        continue;
+      }
+
+      if (file.size > MAX_FILE_SIZE) {
+        errors.push(`${file.name}: File must be smaller than 10 MB.`);
+        continue;
+      }
+
+      validFiles.push(file);
+    }
+
+    setSelectedFiles((previous) => [...previous, ...validFiles]);
+
+    if (errors.length) {
+      alert(errors.join("\n"));
+    }
+
+    e.target.value = "";
+  }
+
+  function removeFile(index: number) {
+    setSelectedFiles((previous) =>
+      previous.filter((_, i) => i !== index)
+    );
+  }
+
   async function sendMessage(e: FormEvent) {
     e.preventDefault();
 
-    const text = input.trim();
-    if (!text || loading) return;
+    if (loading) return;
+    if (!input.trim() && selectedFiles.length === 0) return;
+
+    const text =
+      input.trim() ||
+      "Please analyze the uploaded file and explain it.";
 
     const updatedMessages: Message[] = [
       ...messages,
@@ -42,26 +125,53 @@ export default function Home() {
     setLoading(true);
 
     try {
+      const uploadedFiles: UploadedFile[] = await Promise.all(
+        selectedFiles.map(async (file) => ({
+          name: file.name,
+          mimeType: file.type,
+          data: await fileToBase64(file),
+        }))
+      );
+
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: updatedMessages }),
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messages: updatedMessages,
+          files: uploadedFiles,
+          explainWithImages,
+        }),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Something went wrong");
+        throw new Error(data.error || "Something went wrong.");
       }
 
+      const answer = data.text || "No response received.";
+      const answerImages = Array.isArray(data.images) ? data.images : [];
+
+      // Add the assistant message first, then reveal it smoothly like a live response.
       setMessages([
         ...updatedMessages,
-        {
-          role: "assistant",
-          content: data.text || "No response received.",
-          images: Array.isArray(data.images) ? data.images : [],
-        },
+        { role: "assistant", content: "", images: answerImages },
       ]);
+
+      const chunkSize = 4;
+      for (let position = 0; position < answer.length; position += chunkSize) {
+        const visibleText = answer.slice(0, position + chunkSize);
+        setMessages([
+          ...updatedMessages,
+          { role: "assistant", content: visibleText, images: answerImages },
+        ]);
+        await new Promise((resolve) => setTimeout(resolve, 14));
+      }
+
+      setSelectedFiles([]);
+      setExplainWithImages(false);
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : "Please try again.";
@@ -81,7 +191,7 @@ export default function Home() {
   return (
     <>
       {intro && (
-        <div className="cinema-intro">
+        <div className={`${geist.className} cinema-intro`}>
           <div className="cinema-glow" />
           <div className="cinema-light" />
 
@@ -107,8 +217,8 @@ export default function Home() {
         </div>
       )}
 
-      <main className="min-h-screen bg-[#090d18] text-white flex flex-col">
-        <header className="h-16 border-b border-white/10 flex items-center justify-between px-5 md:px-10">
+      <main className={`${geist.className} billu-app min-h-screen bg-[#090d18] text-white flex flex-col`}>
+        <header className="billu-header h-16 border-b border-white/10 flex items-center justify-between px-5 md:px-10">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl overflow-hidden">
               <Image
@@ -122,17 +232,21 @@ export default function Home() {
 
             <div>
               <h1 className="text-xl font-bold">BILLU AI</h1>
-              <p className="text-xs text-gray-400">Your World. Your AI.</p>
+              <p className="text-xs text-gray-400">
+                Your World. Your AI.
+              </p>
             </div>
           </div>
 
-          <div className="text-sm text-green-400">● AI Assistant</div>
+          <div className="text-sm text-green-400">
+            ● AI Assistant
+          </div>
         </header>
 
-        <section className="flex-1 w-full max-w-4xl mx-auto px-4 py-10 flex flex-col">
+        <section className="billu-content flex-1 w-full max-w-4xl mx-auto px-4 py-10 flex flex-col">
           {messages.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center">
-              <h2 className="text-3xl md:text-5xl font-bold mb-4">
+              <h2 className="billu-welcome-title text-3xl md:text-5xl font-bold mb-4">
                 Hello, Welcome to BILLU AI
               </h2>
 
@@ -169,7 +283,7 @@ export default function Home() {
                   }`}
                 >
                   <div
-                    className={`max-w-[95%] md:max-w-[85%] rounded-2xl px-5 py-4 leading-7 ${
+                    className={`billu-message max-w-[95%] md:max-w-[85%] rounded-2xl px-5 py-4 leading-7 ${
                       message.role === "user"
                         ? "bg-blue-600 whitespace-pre-wrap"
                         : "bg-white/10 border border-white/10 markdown-content"
@@ -195,7 +309,9 @@ export default function Home() {
                               </h3>
                             ),
                             p: ({ children }) => (
-                              <p className="mb-3 last:mb-0">{children}</p>
+                              <p className="mb-3 last:mb-0">
+                                {children}
+                              </p>
                             ),
                             strong: ({ children }) => (
                               <strong className="font-bold text-white">
@@ -242,6 +358,9 @@ export default function Home() {
                         >
                           {message.content}
                         </ReactMarkdown>
+                        {loading && index === messages.length - 1 && (
+                          <span className="billu-typing-cursor" aria-label="BILLU AI is writing" />
+                        )}
 
                         {message.images && message.images.length > 0 && (
                           <div className="mt-5">
@@ -283,8 +402,9 @@ export default function Home() {
                 </div>
               ))}
 
-              {loading && (
-                <div className="text-gray-400 animate-pulse">
+              {loading && messages[messages.length - 1]?.role === "user" && (
+                <div className="billu-thinking flex items-center gap-3 text-sm text-gray-400">
+                  <span className="billu-thinking-dots"><i /><i /><i /></span>
                   BILLU AI is thinking...
                 </div>
               )}
@@ -293,8 +413,40 @@ export default function Home() {
 
           <form
             onSubmit={sendMessage}
-            className="sticky bottom-4 mt-6 bg-[#151c2c] border border-white/15 rounded-2xl p-3 shadow-xl"
+            className="billu-composer sticky bottom-4 mt-6 bg-[#151c2c] border border-white/15 rounded-2xl p-3 shadow-xl"
           >
+            {selectedFiles.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-2 pb-3">
+                {selectedFiles.map((file, index) => (
+                  <div
+                    key={`${file.name}-${index}`}
+                    className="flex items-center gap-2 bg-blue-500/15 border border-blue-400/30 rounded-lg px-3 py-2 text-sm"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 text-blue-200">
+                      {file.type === "application/pdf" ? (
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-label="PDF file"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 15h8M8 18h5"/></svg>
+                      ) : (
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-label="Image file"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                      )}
+                    </span>
+
+                    <span className="max-w-[160px] truncate">
+                      {file.name}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => removeFile(index)}
+                      className="text-red-300 hover:text-red-100"
+                      title="Remove file"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -306,22 +458,124 @@ export default function Home() {
               }}
               placeholder="Message BILLU AI..."
               rows={2}
-              className="w-full bg-transparent outline-none resize-none px-3 py-2 text-white placeholder-gray-500"
+              className="billu-textarea w-full bg-transparent outline-none resize-none px-3 py-2 text-white placeholder-gray-500"
             />
 
-            <div className="flex items-center justify-between px-2">
-              <span className="text-xs text-gray-500">
-                Powered by Gemini
-              </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              multiple
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 px-2 pt-2">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowPlusMenu((value) => !value)}
+                  disabled={loading}
+                  aria-label="Open tools menu"
+                  aria-expanded={showPlusMenu}
+                  className="w-10 h-10 rounded-full border border-white/20 bg-white/10 hover:bg-white/20 text-white text-2xl leading-none transition disabled:opacity-40"
+                >
+                  {showPlusMenu ? "×" : "+"}
+                </button>
+
+                {showPlusMenu && (
+                  <div className="absolute bottom-12 left-0 z-50 w-72 rounded-2xl border border-white/10 bg-[#182338]/95 shadow-[0_18px_55px_rgba(0,0,0,0.48)] backdrop-blur-xl p-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/15 text-blue-300">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L9 17l-4 1 1-4Z"/><path d="M8 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+                      </span>
+                      <span className="flex-1">Add photos & files</span>
+                      <span className="flex items-center gap-1 text-[10px] font-semibold tracking-wide text-slate-400"><span className="rounded border border-white/15 px-1.5 py-1">IMG</span><span className="rounded border border-white/15 px-1.5 py-1">PDF</span></span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExplainWithImages((value) => !value);
+                        setShowPlusMenu(false);
+                      }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
+                    >
+                      <span>🖼️</span>
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-300">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                      </span>
+                      <span className="flex-1">Explain with Images</span>
+                      {explainWithImages && <span className="text-xs text-emerald-300">✓</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput((value) =>
+                          value ? value + " " : "Please think carefully and explain step by step: "
+                        );
+                        setShowPlusMenu(false);
+                      }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M9 18h6M10 22h4M8 14.5a7 7 0 1 1 8 0c-.8.6-1 1.2-1 2.5H9c0-1.3-.2-1.9-1-2.5Z"/><path d="M12 4v2M5.6 7l1.4 1M18.4 7 17 8"/></svg></span>
+                      <span>Think step by step</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput((value) =>
+                          value ? value + " " : "Create an image of "
+                        );
+                        setShowPlusMenu(false);
+                      }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-pink-500/15 text-pink-300"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/><path d="m19 14 1 2.5 2 1-2 1L19 21l-1-2.5-2-1 2-1 1-2.5Z"/></svg></span>
+                      <span>Create image</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput((value) =>
+                          value ? value + " " : "Teach me this topic step by step: "
+                        );
+                        setShowPlusMenu(false);
+                      }}
+                      className="w-full flex items-center gap-3 p-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-white/[0.07] transition"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/><path d="M8 7h8M8 11h8"/></svg></span>
+                      <span>Study and learn</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="submit"
-                disabled={loading || !input.trim()}
+                disabled={
+                  loading ||
+                  (!input.trim() && selectedFiles.length === 0)
+                }
                 className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-5 py-2 rounded-xl font-medium transition"
               >
                 {loading ? "Thinking..." : "Send ↑"}
               </button>
             </div>
+
+            <p className="text-xs text-gray-500 px-2 pt-2">
+              JPG, PNG, WEBP and PDF · Maximum 10 MB per file
+            </p>
           </form>
 
           <p className="text-center text-xs text-gray-500 mt-4">
@@ -331,6 +585,229 @@ export default function Home() {
       </main>
 
       <style jsx global>{`
+
+        :root {
+          color-scheme: dark;
+          font-synthesis: none;
+          text-rendering: optimizeLegibility;
+          -webkit-font-smoothing: antialiased;
+          -moz-osx-font-smoothing: grayscale;
+        }
+
+        html, body {
+          min-height: 100%;
+          background: #080c16;
+        }
+
+        body {
+          margin: 0;
+          font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+          letter-spacing: -0.012em;
+        }
+
+        button, textarea, input {
+          font: inherit;
+        }
+
+        .billu-app {
+          position: relative;
+          isolation: isolate;
+          background:
+            radial-gradient(ellipse at 50% -18%, rgba(55, 92, 190, 0.22), transparent 48%),
+            radial-gradient(ellipse at 100% 65%, rgba(104, 54, 180, 0.09), transparent 35%),
+            #080c16 !important;
+        }
+
+        .billu-header {
+          position: sticky;
+          top: 0;
+          z-index: 40;
+          min-height: 68px;
+          background: rgba(8, 12, 22, 0.78);
+          border-bottom-color: rgba(255,255,255,0.075) !important;
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+        }
+
+        .billu-header h1 {
+          font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+          letter-spacing: -0.045em;
+          font-weight: 750;
+        }
+
+        .billu-header p {
+          letter-spacing: 0.015em;
+        }
+
+        .billu-content {
+          width: min(100% - 32px, 850px);
+          padding-top: clamp(36px, 8vh, 82px);
+          padding-bottom: 28px;
+        }
+
+        .billu-welcome-title {
+          max-width: 760px;
+          line-height: 1.12;
+          letter-spacing: -0.055em;
+          background: linear-gradient(100deg, #ffffff 12%, #cbd9ff 58%, #a99bff 100%);
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+        }
+
+        .billu-content > div:first-child > p {
+          letter-spacing: 0.005em;
+        }
+
+        .billu-content > div:first-child button {
+          min-height: 66px;
+          border-radius: 16px;
+          border-color: rgba(180, 195, 230, 0.13);
+          background: linear-gradient(145deg, rgba(255,255,255,0.055), rgba(255,255,255,0.025));
+          box-shadow: 0 8px 26px rgba(0,0,0,0.12);
+          transition: transform .2s ease, border-color .2s ease, background .2s ease;
+        }
+
+        .billu-content > div:first-child button:hover {
+          transform: translateY(-2px);
+          border-color: rgba(126, 155, 255, 0.42);
+          background: rgba(91, 117, 210, 0.12);
+        }
+
+        .billu-thinking-dots {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 9px 12px;
+          border: 1px solid rgba(255,255,255,.09);
+          border-radius: 999px;
+          background: rgba(255,255,255,.055);
+        }
+
+        .billu-thinking-dots i {
+          display: block;
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #a5b4fc;
+          animation: billu-dot-bounce 1s infinite ease-in-out;
+        }
+
+        .billu-thinking-dots i:nth-child(2) { animation-delay: .15s; }
+        .billu-thinking-dots i:nth-child(3) { animation-delay: .3s; }
+
+        .billu-typing-cursor {
+          display: inline-block;
+          width: 2px;
+          height: 1.1em;
+          margin-left: 3px;
+          vertical-align: -2px;
+          border-radius: 2px;
+          background: #a5b4fc;
+          animation: billu-cursor-blink .8s steps(2, start) infinite;
+        }
+
+        .billu-message {
+          line-height: 1.8;
+          font-size: 15px;
+          letter-spacing: 0;
+          overflow-wrap: anywhere;
+        }
+
+        .billu-message.bg-blue-600 {
+          background: linear-gradient(135deg, #315fe0, #5146c9) !important;
+          box-shadow: 0 8px 24px rgba(48, 83, 210, 0.18);
+          border: 1px solid rgba(255,255,255,0.12);
+        }
+
+        .billu-message.markdown-content {
+          background: rgba(255,255,255,0.045) !important;
+          border-color: rgba(255,255,255,0.085) !important;
+          border-radius: 18px;
+        }
+
+        .markdown-content p {
+          line-height: 1.85;
+        }
+
+        .markdown-content h1,
+        .markdown-content h2,
+        .markdown-content h3 {
+          letter-spacing: -0.035em;
+          line-height: 1.3;
+        }
+
+        .markdown-content pre {
+          overflow-x: auto;
+          border: 1px solid rgba(255,255,255,0.1);
+          border-radius: 12px;
+          padding: 14px;
+          background: rgba(0,0,0,0.28);
+        }
+
+        .billu-composer {
+          border-radius: 22px !important;
+          border-color: rgba(160, 177, 220, 0.18) !important;
+          background: rgba(19, 27, 44, 0.92) !important;
+          box-shadow: 0 18px 55px rgba(0,0,0,0.3), 0 1px 0 rgba(255,255,255,0.04) inset !important;
+          backdrop-filter: blur(18px);
+          -webkit-backdrop-filter: blur(18px);
+          transition: border-color .2s ease, box-shadow .2s ease;
+        }
+
+        .billu-composer:focus-within {
+          border-color: rgba(111, 143, 255, 0.48) !important;
+          box-shadow: 0 18px 55px rgba(0,0,0,0.32), 0 0 0 3px rgba(87, 116, 230, 0.09) !important;
+        }
+
+        .billu-textarea {
+          min-height: 58px;
+          max-height: 220px;
+          line-height: 1.65;
+          font-size: 15px;
+        }
+
+        .billu-composer button[type="submit"] {
+          border-radius: 13px;
+          background: linear-gradient(135deg, #426cf0, #6654db);
+          box-shadow: 0 6px 18px rgba(65, 91, 220, 0.22);
+          transition: transform .18s ease, filter .18s ease;
+        }
+
+        .billu-composer button[type="submit"]:hover:not(:disabled) {
+          transform: translateY(-1px);
+          filter: brightness(1.12);
+        }
+
+        .billu-composer button:focus-visible,
+        .billu-content button:focus-visible {
+          outline: 2px solid #91aaff;
+          outline-offset: 3px;
+        }
+
+        @media (max-width: 640px) {
+          .billu-header {
+            padding-left: 16px !important;
+            padding-right: 16px !important;
+          }
+          .billu-content {
+            width: min(100% - 20px, 850px);
+            padding-top: 34px;
+          }
+          .billu-welcome-title {
+            font-size: clamp(2rem, 9vw, 3rem);
+          }
+          .billu-message {
+            max-width: 100%;
+            padding: 14px 16px;
+            font-size: 14px;
+          }
+          .billu-composer {
+            bottom: 10px;
+            padding: 10px !important;
+          }
+        }
+
         .cinema-intro {
           position: fixed;
           inset: 0;
@@ -421,6 +898,15 @@ export default function Home() {
           letter-spacing: 5px;
           opacity: 0;
           animation: tagline-show 1s ease 2.2s forwards;
+        }
+
+        @keyframes billu-dot-bounce {
+          0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+          30% { transform: translateY(-5px); opacity: 1; }
+        }
+
+        @keyframes billu-cursor-blink {
+          to { visibility: hidden; }
         }
 
         @keyframes light-sweep {

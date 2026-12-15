@@ -1,4 +1,15 @@
 
+type UploadedFile = {
+  name: string;
+  mimeType: string;
+  data: string;
+};
+
+type ChatMessage = {
+  role: string;
+  content: string;
+};
+
 export async function POST(req: Request) {
   try {
     const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
@@ -10,20 +21,70 @@ export async function POST(req: Request) {
       );
     }
 
-    const { messages } = await req.json();
+    const body = await req.json();
 
-    const contents = messages.map(
-      (message: { role: string; content: string }) => ({
+    const messages: ChatMessage[] = body.messages || [];
+    const files: UploadedFile[] = body.files || [];
+    const explainWithImages = body.explainWithImages === true;
+
+    if (!messages.length) {
+      return Response.json(
+        { error: "Please enter a message." },
+        { status: 400 }
+      );
+    }
+
+    const lastMessage = messages[messages.length - 1].content || "";
+
+    const contents = messages.map((message, index) => {
+      const parts: any[] = [
+        { text: message.content || "" }
+      ];
+
+      if (
+        index === messages.length - 1 &&
+        message.role !== "assistant"
+      ) {
+        for (const file of files) {
+          if (
+            !file.mimeType ||
+            !file.data ||
+            !/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(
+              file.mimeType
+            )
+          ) {
+            continue;
+          }
+
+          parts.push({
+            inline_data: {
+              mime_type: file.mimeType,
+              data: file.data.replace(/^data:[^,]+,/, ""),
+            },
+          });
+        }
+
+        if (explainWithImages) {
+          parts[0].text =
+            "Explain the topic clearly using visual explanations, " +
+            "simple diagrams where useful, and step-by-step descriptions.\n\n" +
+            parts[0].text;
+        }
+      }
+
+      return {
         role: message.role === "assistant" ? "model" : "user",
-        parts: [{ text: message.content }],
-      })
-    );
+        parts,
+      };
+    });
 
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ contents }),
       }
     );
@@ -32,6 +93,7 @@ export async function POST(req: Request) {
 
     if (!response.ok) {
       console.error("Gemini API Error:", data);
+
       return Response.json(
         { error: data.error?.message || "Gemini API failed" },
         { status: response.status }
@@ -43,16 +105,12 @@ export async function POST(req: Request) {
         ?.map((part: { text?: string }) => part.text || "")
         .join("") || "No response received.";
 
-    const lastMessage =
-      messages[messages.length - 1]?.content || "";
-
     let images: {
       url: string;
       title: string;
       source: string;
     }[] = [];
 
-    // User explicitly requests a newly generated image
     const wantsGeneratedImage =
       /\b(generate|create|draw|make)\b.*\b(image|picture|photo|art)\b/i.test(
         lastMessage
@@ -65,7 +123,9 @@ export async function POST(req: Request) {
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${apiKey}`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -85,8 +145,12 @@ export async function POST(req: Request) {
         if (imageResponse.ok) {
           const imagePart =
             imageData.candidates?.[0]?.content?.parts?.find(
-              (part: { inlineData?: { data?: string; mimeType?: string } }) =>
-                part.inlineData?.data
+              (part: {
+                inlineData?: {
+                  data?: string;
+                  mimeType?: string;
+                };
+              }) => part.inlineData?.data
             );
 
           if (imagePart?.inlineData?.data) {
@@ -103,8 +167,8 @@ export async function POST(req: Request) {
         console.error("Image generation failed:", error);
       }
     } else {
-      // Search relevant images for explanatory questions
       const needsImages =
+        explainWithImages ||
         /\b(explain|describe|what is|how does|show me|tell me about|diagram)\b/i.test(
           lastMessage
         ) ||
@@ -119,21 +183,15 @@ export async function POST(req: Request) {
           imageUrl.searchParams.set("action", "query");
           imageUrl.searchParams.set("format", "json");
           imageUrl.searchParams.set("generator", "search");
-          imageUrl.searchParams.set("gsrsearch", lastMessage.slice(0, 100));
+          imageUrl.searchParams.set(
+            "gsrsearch",
+            lastMessage.slice(0, 100)
+          );
           imageUrl.searchParams.set("gsrnamespace", "6");
           imageUrl.searchParams.set("gsrlimit", "4");
-          imageUrl.searchParams.set(
-            "prop",
-            "imageinfo"
-          );
-          imageUrl.searchParams.set(
-            "iiprop",
-            "url"
-          );
-          imageUrl.searchParams.set(
-            "iiurlwidth",
-            "700"
-          );
+          imageUrl.searchParams.set("prop", "imageinfo");
+          imageUrl.searchParams.set("iiprop", "url");
+          imageUrl.searchParams.set("iiurlwidth", "700");
 
           const imageResponse = await fetch(imageUrl.toString(), {
             headers: {
@@ -170,6 +228,7 @@ export async function POST(req: Request) {
       text: answer,
       images,
     });
+
   } catch (error) {
     console.error("BILLU AI Error:", error);
 
