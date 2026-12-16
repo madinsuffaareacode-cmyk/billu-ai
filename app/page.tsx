@@ -234,42 +234,105 @@ export default function Home() {
     e.target.value = "";
   }
 
-  async function sendMessage(e: FormEvent) {
-    e.preventDefault();
-    if (loading || (!input.trim() && selectedFiles.length === 0)) return;
-    const text = input.trim() || "Please analyze the uploaded file and explain it.";
-    const nextMessages: ChatMessage[] = [...messages, { role: "user", content: text }];
-    setMessages(nextMessages);
-    setInput("");
-    setLoading(true);
-    saveCurrentChat(nextMessages);
-    try {
-      const files: UploadedFile[] = await Promise.all(selectedFiles.map(async (file) => ({
-        name: file.name, mimeType: file.type, data: await fileToBase64(file),
-      })));
-      const response = await fetch("/api/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: nextMessages, files, explainWithImages }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Something went wrong.");
-      const answer = data.text || "No response received.";
-      const answerImages = Array.isArray(data.images) ? data.images : [];
-      const assistantMessage: ChatMessage = { role: "assistant", content: answer, images: answerImages };
-      const complete = [...nextMessages, assistantMessage];
-      setMessages(complete);
-      saveCurrentChat(complete);
-      setSelectedFiles([]);
-      setExplainWithImages(false);
-    } catch (error) {
-      const errorText = error instanceof Error ? error.message : "Please try again.";
-      const failed = [...nextMessages, { role: "assistant" as const, content: "Sorry! " + errorText }];
-      setMessages(failed);
-      saveCurrentChat(failed);
-    } finally {
-      setLoading(false);
+  
+async function sendMessage(e: FormEvent) {
+  e.preventDefault();
+
+  if (loading || (!input.trim() && selectedFiles.length === 0)) return;
+
+  const text =
+    input.trim() || "Please analyze the uploaded file and explain it.";
+
+  const nextMessages: ChatMessage[] = [
+    ...messages,
+    { role: "user", content: text },
+  ];
+
+  setMessages(nextMessages);
+  setInput("");
+  setLoading(true);
+  saveCurrentChat(nextMessages);
+
+  try {
+    const files: UploadedFile[] = await Promise.all(
+      selectedFiles.map(async (file) => ({
+        name: file.name,
+        mimeType: file.type,
+        data: await fileToBase64(file),
+      }))
+    );
+
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: nextMessages,
+        files,
+        explainWithImages,
+      }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Something went wrong.");
     }
+
+    const answer = data.text || "No response received.";
+    const answerImages = Array.isArray(data.images) ? data.images : [];
+
+    // Reveal the AI response gradually, like a professional chat interface.
+    const words = answer.split(/(\s+)/);
+    let visibleText = "";
+
+    for (let i = 0; i < words.length; i += 4) {
+      visibleText += words.slice(i, i + 4).join("");
+
+      setMessages([
+        ...nextMessages,
+        {
+          role: "assistant",
+          content: visibleText,
+          images: [],
+        },
+      ]);
+
+      await new Promise((resolve) => setTimeout(resolve, 18));
+    }
+
+    const assistantMessage: ChatMessage = {
+      role: "assistant",
+      content: answer,
+      images: answerImages,
+    };
+
+    const complete = [...nextMessages, assistantMessage];
+
+    setMessages(complete);
+    saveCurrentChat(complete);
+    setSelectedFiles([]);
+    setExplainWithImages(false);
+
+  } catch (error) {
+    const errorText =
+      error instanceof Error ? error.message : "Please try again.";
+
+    const failed = [
+      ...nextMessages,
+      {
+        role: "assistant" as const,
+        content: "Sorry! " + errorText,
+      },
+    ];
+
+    setMessages(failed);
+    saveCurrentChat(failed);
+
+  } finally {
+    setLoading(false);
   }
+}
+
 
   function readPosterImage(file: File, setter: (value: string | null) => void) {
     if (!file.type.startsWith("image/")) { alert("Please choose an image."); return; }
