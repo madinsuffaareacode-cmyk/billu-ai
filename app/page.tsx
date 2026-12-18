@@ -11,7 +11,6 @@ type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   images?: { url: string; title: string; source: string }[];
-  sources?: { title: string; url: string; domain: string }[];
 };
 type Chat = { id: string; title: string; messages: ChatMessage[]; updatedAt: number; pinned: boolean };
 
@@ -63,6 +62,10 @@ export default function Home() {
   const [activePanel, setActivePanel] = useState<"chat" | "images" | "library" | "plugins" | "more">("chat");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [explainWithImages, setExplainWithImages] = useState(false);
+  const [imageEditImage, setImageEditImage] = useState<{ file: File; preview: string } | null>(null);
+  const [imageEditPrompt, setImageEditPrompt] = useState("");
+  const [imageEditResult, setImageEditResult] = useState("");
+  const [imageEditLoading, setImageEditLoading] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showPosterMaker, setShowPosterMaker] = useState(false);
   const [posterTitle, setPosterTitle] = useState("MAKE YOUR NEXT BIG MOVE");
@@ -261,7 +264,7 @@ export default function Home() {
   }
 
   function deleteChat(chatId: string) {
-    if (!window.confirm("Delete this conversation?")) return;
+    // Delete immediately without asking for confirmation.
     setChats((old) => old.filter((chat) => chat.id !== chatId));
     if (activeChatId === chatId) startNewChat();
   }
@@ -461,7 +464,6 @@ async function sendMessage(e: FormEvent) {
           source: "BILLU AI",
         }]
       : Array.isArray(data.images) ? data.images : [];
-    const answerSources = Array.isArray(data.sources) ? data.sources : [];
 
     // Reveal the AI response gradually, like a professional chat interface.
     const words = answer.split(/(\s+)/);
@@ -486,7 +488,6 @@ async function sendMessage(e: FormEvent) {
       role: "assistant",
       content: answer,
       images: answerImages,
-      sources: answerSources,
     };
 
     const complete = [...nextMessages, assistantMessage];
@@ -517,6 +518,58 @@ async function sendMessage(e: FormEvent) {
   }
 }
 
+
+  async function handleImageEditFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      alert("Please choose a JPG, PNG or WEBP image.");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      alert("Image must be smaller than 8 MB.");
+      return;
+    }
+    try {
+      const preview = await fileToBase64(file);
+      setImageEditImage({ file, preview });
+      setImageEditResult("");
+    } catch {
+      alert("Could not read this image. Please try another file.");
+    }
+  }
+
+  async function runImageEdit() {
+    if (!imageEditImage) {
+      alert("Please upload a photo first.");
+      return;
+    }
+    if (!imageEditPrompt.trim()) {
+      alert("Please describe how you want to edit the photo.");
+      return;
+    }
+    setImageEditLoading(true);
+    setImageEditResult("");
+    try {
+      const response = await fetch("/api/image-edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image: imageEditImage.preview,
+          prompt: imageEditPrompt.trim(),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Image editing failed.");
+      if (!data.image) throw new Error("The AI did not return an edited image. Please try a different instruction.");
+      setImageEditResult(data.image);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not edit the image. Please try again.");
+    } finally {
+      setImageEditLoading(false);
+    }
+  }
 
   function readPosterImage(file: File, setter: (value: string | null) => void) {
     if (!file.type.startsWith("image/")) { alert("Please choose an image."); return; }
@@ -596,8 +649,43 @@ async function sendMessage(e: FormEvent) {
           {activePanel !== "chat" ? <section className="panel-page">
             <button className="back-chat" onClick={() => setActivePanel("chat")}>← Back to Chat</button>
             {activePanel === "images" && <>
-              <h2>Images</h2><p className="panel-description">Images from your saved conversations.</p>
-              {allImages.length ? <div className="image-gallery">{allImages.map((img, i) => <a key={`${img.url}-${i}`} href={img.url} target="_blank" rel="noreferrer"><img src={img.url} alt={img.title} /><span>{img.title}</span></a>)}</div> : <div className="empty-panel">▧<h3>No images yet</h3><p>Images from your conversations will appear here.</p></div>}
+              <h2>AI Photo Editor</h2>
+              <p className="panel-description">Upload a photo and describe the changes. BILLU AI will create an edited version.</p>
+              <div className="photo-editor-card">
+                <div className="photo-editor-upload">
+                  {imageEditImage ? (
+                    <img className="photo-editor-preview" src={imageEditImage.preview} alt="Photo selected for editing" />
+                  ) : (
+                    <div className="photo-editor-placeholder"><span>▧</span><b>Upload your photo</b><small>JPG, PNG or WEBP · Up to 8 MB</small></div>
+                  )}
+                  <input type="file" accept="image/jpeg,image/png,image/webp" hidden id="billu-image-edit-upload" onChange={handleImageEditFileSelect} />
+                  <label className="photo-editor-upload-button" htmlFor="billu-image-edit-upload">{imageEditImage ? "Change photo" : "＋ Upload photo"}</label>
+                </div>
+                <div className="photo-editor-controls">
+                  <label htmlFor="billu-image-edit-prompt">Describe the edit you want</label>
+                  <textarea id="billu-image-edit-prompt" value={imageEditPrompt} onChange={(e) => setImageEditPrompt(e.target.value)} rows={4} placeholder="Example: Replace the background with a beautiful beach at sunset. Keep the person exactly the same." />
+                  <div className="photo-editor-presets">
+                    <button type="button" onClick={() => setImageEditPrompt("Replace the background with a beautiful beach at sunset. Keep the main subject unchanged.")}>Change background</button>
+                    <button type="button" onClick={() => setImageEditPrompt("Remove unwanted objects from the background and naturally fill the empty areas. Preserve the main subject.")}>Remove objects</button>
+                    <button type="button" onClick={() => setImageEditPrompt("Enhance image quality, improve sharpness, lighting and natural colours while preserving the original subject and details.")}>Enhance quality</button>
+                    <button type="button" onClick={() => setImageEditPrompt("Transform this photo into a high-quality, charming anime illustration while preserving the subject's recognizable features and composition.")}>Anime style</button>
+                    <button type="button" onClick={() => setImageEditPrompt("Change the clothing to an elegant, tasteful outfit while keeping the person's face, pose and identity unchanged.")}>Change outfit</button>
+                    <button type="button" onClick={() => setImageEditPrompt("Give this photo a premium cinematic photography style with beautiful natural lighting and realistic details.")}>Cinematic style</button>
+                  </div>
+                  <button type="button" className="photo-editor-submit" onClick={runImageEdit} disabled={imageEditLoading || !imageEditImage}>
+                    {imageEditLoading ? "Editing your photo…" : "✦ Edit with BILLU AI"}
+                  </button>
+                  <p className="photo-editor-note">AI image editing uses your Gemini API quota and may incur provider charges. Your API key stays on the server.</p>
+                </div>
+              </div>
+              {imageEditLoading && <div className="photo-editor-loading"><span className="thinking-dots"><i /><i /><i /></span> BILLU AI is editing your photo. This may take a little while.</div>}
+              {imageEditResult && <div className="photo-editor-result">
+                <h3>Your edited photo</h3>
+                <img src={imageEditResult} alt="AI-edited result" />
+                <a href={imageEditResult} download="billu-ai-edited.png">↓ Download edited image</a>
+              </div>}
+              <div className="saved-images-heading"><h3>Your saved chat images</h3><p>Images from your saved conversations.</p></div>
+              {allImages.length ? <div className="image-gallery">{allImages.map((img, i) => <a key={`${img.url}-${i}`} href={img.url} target="_blank" rel="noreferrer"><img src={img.url} alt={img.title} /><span>{img.title}</span></a>)}</div> : <div className="empty-panel">▧<h3>No saved images yet</h3><p>Images from your conversations will appear here.</p></div>}
             </>}
             {activePanel === "library" && <><h2>Library</h2><p className="panel-description">Your conversations are saved automatically in Recents and Pinned.</p><div className="library-card"><span>▤</span><div><b>Saved conversations</b><p>{chats.length} conversations stored in this browser.</p></div></div><p className="small-note">Uploaded attachments are not permanently stored in this first version. Add them again when needed.</p></>}
             {activePanel === "plugins" && <><h2>Plugins</h2><p className="panel-description">Extend BILLU AI with connected tools.</p><div className="empty-panel">⌘<h3>No plugins connected</h3><p>Plugin integrations will be available when connected.</p></div></>}
@@ -627,23 +715,6 @@ async function sendMessage(e: FormEvent) {
                             <span>{img.title}</span>
                           </a>
                         ))}
-                      </div>
-                    ) : null}
-                    {message.sources?.length ? (
-                      <div className="answer-sources">
-                        <div className="answer-sources-heading">Sources</div>
-                        <div className="answer-sources-list">
-                          {message.sources.map((source, sourceIndex) => (
-                            <a key={`${source.url}-${sourceIndex}`} href={source.url} target="_blank" rel="noreferrer" className="answer-source-link" title={source.title}>
-                              <span className="source-number">{sourceIndex + 1}</span>
-                              <span className="source-link-text">
-                                <strong>{source.title}</strong>
-                                <small>{source.domain}</small>
-                              </span>
-                              <span className="source-external">↗</span>
-                            </a>
-                          ))}
-                        </div>
                       </div>
                     ) : null}
                     {message.content.trim() && (
@@ -728,7 +799,7 @@ async function sendMessage(e: FormEvent) {
         </div>
       </div>}
 
-      <style>{`
+      <style jsx global>{`
         :root{color-scheme:dark;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
         html,body{min-height:100%;margin:0;background:#080c16}
         body{font-family:Arial,ui-sans-serif,system-ui,sans-serif}
@@ -823,17 +894,6 @@ async function sendMessage(e: FormEvent) {
         .founder-image-card{width:100%;max-width:440px;overflow:hidden;border:1px solid #39c9ff66;border-radius:16px;background:linear-gradient(145deg,#071426,#102d56);box-shadow:0 12px 35px #0006}
         .founder-image-card img{display:block;width:100%;height:auto;max-height:620px;object-fit:contain;background:#071426}
         .founder-image-card span{display:block;padding:12px 14px;color:#dbeafe;font-size:13px;line-height:1.5}
-        .answer-sources{margin-top:16px;padding-top:12px;border-top:1px solid #ffffff18;max-width:760px}
-        .answer-sources-heading{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#a5b4fc;margin-bottom:9px}
-        .answer-sources-list{display:flex;flex-wrap:wrap;gap:8px}
-        .answer-source-link{display:flex;align-items:center;gap:9px;min-width:190px;max-width:310px;padding:9px 11px;border:1px solid #ffffff20;border-radius:12px;background:#ffffff08;color:#e2e8f0;text-decoration:none;transition:all .18s}
-        .answer-source-link:hover{background:#ffffff12;border-color:#7dd3fc88;transform:translateY(-1px)}
-        .source-number{display:grid;place-items:center;width:23px;height:23px;flex:0 0 23px;border-radius:7px;background:#334780;color:#dbeafe;font-size:11px;font-weight:700}
-        .source-link-text{display:flex;flex-direction:column;min-width:0;gap:3px}
-        .source-link-text strong{font-size:12px;line-height:1.3;white-space:normal}
-        .source-link-text small{font-size:10px;color:#94a3b8}
-        .source-external{margin-left:auto;color:#7dd3fc;font-size:15px}
-
         .send-button:disabled{opacity:.4;cursor:not-allowed}
         .composer-note,.disclaimer{padding:8px 4px 0;color:#64748b;font-size:11px}
         .disclaimer{text-align:center;margin-top:13px}
@@ -858,6 +918,27 @@ async function sendMessage(e: FormEvent) {
         .library-card>span{font-size:28px;color:#93c5fd}.library-card p,.small-note{font-size:13px;color:#94a3b8;margin-top:5px}
         .more-list{display:grid;gap:10px;margin:25px 0}.more-list>*{padding:15px;border:1px solid #ffffff15;border-radius:12px;background:#ffffff08;text-align:left;color:#dbe4f4}
         .clear-history,.remove-image{color:#fda4af;font-size:13px;margin-top:15px}
+        .photo-editor-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:20px;padding:18px;border:1px solid #ffffff18;border-radius:19px;background:linear-gradient(145deg,#121d32,#0d1525)}
+        .photo-editor-upload{display:flex;min-height:300px;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:15px;border:1px dashed #7186b866;border-radius:15px;background:#080f1d}
+        .photo-editor-placeholder{display:flex;flex-direction:column;align-items:center;gap:9px;color:#cbd5e1;text-align:center}
+        .photo-editor-placeholder span{font-size:45px;color:#8ba6ff}.photo-editor-placeholder small{font-size:11px;color:#8290a8}
+        .photo-editor-preview{display:block;max-width:100%;max-height:360px;object-fit:contain;border-radius:11px}
+        .photo-editor-upload-button{padding:10px 17px;border:1px solid #8298ff66;border-radius:10px;background:#334b9b55;color:#e4eaff;font-size:13px;cursor:pointer}
+        .photo-editor-controls{display:flex;flex-direction:column;gap:11px}
+        .photo-editor-controls>label{font-size:13px;font-weight:700;color:#e2e8f0}
+        .photo-editor-controls textarea{width:100%;min-height:110px;resize:vertical;padding:12px;border:1px solid #ffffff20;border-radius:11px;background:#080f1d;color:#fff;outline:none;line-height:1.6}
+        .photo-editor-presets{display:flex;flex-wrap:wrap;gap:7px}
+        .photo-editor-presets button{padding:7px 10px;border:1px solid #ffffff1c;border-radius:20px;background:#ffffff0a;color:#cbd5e1;font-size:11px}
+        .photo-editor-presets button:hover{border-color:#8298ff88;background:#526de51b}
+        .photo-editor-submit{width:100%;padding:13px;border-radius:11px;background:linear-gradient(120deg,#315fe0,#674bd5);font-weight:750}
+        .photo-editor-submit:disabled{opacity:.45;cursor:not-allowed}
+        .photo-editor-note{font-size:11px;line-height:1.5;color:#8190a8}
+        .photo-editor-loading{display:flex;align-items:center;gap:12px;margin:18px 0;padding:14px;border-radius:12px;background:#ffffff0a;color:#cbd5e1;font-size:13px}
+        .photo-editor-result{margin-top:24px;padding:18px;border:1px solid #39d5bd55;border-radius:17px;background:#0b2429}
+        .photo-editor-result h3,.saved-images-heading h3{font-size:18px;font-weight:750;margin-bottom:12px}
+        .photo-editor-result img{display:block;max-width:100%;max-height:700px;margin:0 auto;border-radius:12px}
+        .photo-editor-result a{display:inline-flex;margin-top:14px;padding:10px 14px;border-radius:10px;background:#087e68;color:#fff;font-size:13px;font-weight:700}
+        .saved-images-heading{margin-top:34px}.saved-images-heading p{font-size:12px;color:#94a3b8}
         .mobile-scrim{display:none}
         .poster-overlay{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:12px;background:#000d;backdrop-filter:blur(12px)}
         .poster-modal{width:100%;max-width:1150px;max-height:95vh;overflow:auto;padding:22px;border:1px solid #ffffff20;border-radius:24px;background:#101a2d;box-shadow:0 25px 80px #000b}
@@ -868,7 +949,7 @@ async function sendMessage(e: FormEvent) {
         .poster-controls input[type=range]{width:100%}.download-poster{width:100%;padding:13px}.poster-note{line-height:1.6}
         .canvas-area{display:flex;align-items:center;justify-content:center;min-height:420px;padding:12px;border:1px solid #ffffff15;border-radius:16px;background:#0005}
         .canvas-area canvas{max-width:100%;max-height:72vh;width:auto;height:auto;border-radius:8px;box-shadow:0 15px 45px #0009}
-        .cinema-intro{position:fixed;inset:0;z-index:99999;background:#050817;display:flex;align-items:center;justify-content:center;overflow:hidden;isolation:isolate;animation:intro-exit .8s ease 3.5s forwards}
+        .cinema-intro{position:fixed;inset:0;z-index:99999;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;animation:intro-exit .8s ease 3.5s forwards}
         .cinema-glow{position:absolute;width:700px;height:700px;border-radius:50%;background:radial-gradient(circle,#2396ff38,#821eff20,transparent 70%);filter:blur(35px);animation:glow-pulse 2s ease-in-out infinite alternate}
         .cinema-light{position:absolute;width:5px;height:160%;background:linear-gradient(transparent,#20d9ff,#8b35ff,transparent);box-shadow:0 0 25px #20d9ff,0 0 60px #963bff;transform:rotate(25deg) translateX(-100vw);animation:light-sweep 1.5s ease-out forwards}
         .intro-content{position:relative;z-index:2;text-align:center;opacity:0;transform:scale(.65);animation:logo-reveal 1.4s cubic-bezier(.2,.8,.2,1) .8s forwards}
@@ -877,7 +958,7 @@ async function sendMessage(e: FormEvent) {
         .intro-tagline{color:#c7d7ff;font-size:11px;letter-spacing:7px;margin-top:12px}
         .intro-bottom{position:absolute;bottom:12%;color:#9ca9cc;font-size:10px;letter-spacing:5px;opacity:0;animation:tagline-show 1s ease 2.2s forwards}
         @keyframes light-sweep{to{transform:rotate(25deg) translateX(100vw)}}@keyframes glow-pulse{to{opacity:1;transform:scale(1.15)}}@keyframes logo-reveal{to{opacity:1;transform:scale(1)}}@keyframes tagline-show{to{opacity:1}}@keyframes intro-exit{to{opacity:0;visibility:hidden;pointer-events:none}}
-        @media(max-width:760px){.billu-sidebar{width:280px;box-shadow:15px 0 50px #0009}.mobile-scrim{display:block;position:fixed;inset:0;z-index:65;background:#0009}.app-main.with-sidebar{margin-left:0}.billu-content{width:calc(100% - 22px);padding-top:35px}.billu-header{padding:0 14px}.assistant-status{font-size:11px}.suggestion-grid{grid-template-columns:1fr}.message-bubble{max-width:95%;padding:13px 15px;font-size:14px}.poster-grid{grid-template-columns:1fr}.canvas-area{min-height:280px}.poster-modal{padding:15px}.panel-page{width:calc(100% - 28px)}}
+        @media(max-width:760px){.photo-editor-card{grid-template-columns:1fr;padding:12px}.photo-editor-upload{min-height:230px}.billu-sidebar{width:280px;box-shadow:15px 0 50px #0009}.mobile-scrim{display:block;position:fixed;inset:0;z-index:65;background:#0009}.app-main.with-sidebar{margin-left:0}.billu-content{width:calc(100% - 22px);padding-top:35px}.billu-header{padding:0 14px}.assistant-status{font-size:11px}.suggestion-grid{grid-template-columns:1fr}.message-bubble{max-width:95%;padding:13px 15px;font-size:14px}.poster-grid{grid-template-columns:1fr}.canvas-area{min-height:280px}.poster-modal{padding:15px}.panel-page{width:calc(100% - 28px)}}
         @media(min-width:761px){.app-main.with-sidebar{margin-left:260px}}
         @media(prefers-reduced-motion:reduce){.cinema-intro{animation-duration:.2s;animation-delay:.8s}}
       `}</style>
