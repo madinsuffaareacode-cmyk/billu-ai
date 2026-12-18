@@ -11,8 +11,26 @@ type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   images?: { url: string; title: string; source: string }[];
+  sources?: { title: string; url: string; domain: string }[];
 };
 type Chat = { id: string; title: string; messages: ChatMessage[]; updatedAt: number; pinned: boolean };
+
+type SpeechRecognitionResultLike = { transcript: string };
+type SpeechRecognitionEventLike = { results: ArrayLike<ArrayLike<SpeechRecognitionResultLike>> };
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+type SpeechWindow = Window & {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+};
 
 const geist = Geist({ subsets: ["latin"], display: "swap" });
 const STORAGE_KEY = "billu-ai-chats-v1";
@@ -38,6 +56,8 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activePanel, setActivePanel] = useState<"chat" | "images" | "library" | "plugins" | "more">("chat");
@@ -58,6 +78,10 @@ export default function Home() {
   const backgroundRef = useRef<HTMLInputElement>(null);
   const logoRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceModeRef = useRef(false);
+  const voiceTranscriptRef = useRef("");
+  const composerFormRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setIntro(false), 4300);
@@ -177,8 +201,23 @@ export default function Home() {
 
   function saveCurrentChat(nextMessages: ChatMessage[]) {
     if (!nextMessages.length) return;
-    const firstUser = nextMessages.find((m) => m.role === "user")?.content || "New Chat";
-    const title = firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser;
+
+    // Refresh the Recent title as the conversation develops.
+    const latestUser = [...nextMessages].reverse().find((m) => m.role === "user");
+    const latestAssistant = [...nextMessages].reverse().find((m) => m.role === "assistant" && m.content.trim());
+    const clean = (value: string) => value
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/[#>*_`~\[\]()]/g, " ")
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const userTopic = clean(latestUser?.content || "");
+    const assistantTopic = clean(latestAssistant?.content || "");
+    const source = userTopic || assistantTopic || "New Chat";
+    const words = source.split(" ").filter(Boolean);
+    const title = words.slice(0, 7).join(" ").slice(0, 48) + (source.length > 48 ? "…" : "");
+
     const id = activeChatId || makeId();
     setActiveChatId(id);
     setChats((old) => {
@@ -192,6 +231,10 @@ export default function Home() {
   }
 
   function startNewChat() {
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    recognitionRef.current?.stop();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     setMessages([]);
     setActiveChatId("");
     setInput("");
@@ -202,6 +245,10 @@ export default function Home() {
   }
 
   function openChat(chat: Chat) {
+    voiceModeRef.current = false;
+    setVoiceMode(false);
+    recognitionRef.current?.stop();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     setActiveChatId(chat.id);
     setMessages(chat.messages);
     setInput("");
@@ -235,6 +282,131 @@ export default function Home() {
   }
 
   
+  function startVoiceRecognition() {
+    const speechWindow = window as SpeechWindow;
+    const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setVoiceMode(false);
+      voiceModeRef.current = false;
+      alert("Voice input is not supported in this browser. Please use the latest Google Chrome.");
+      return;
+    }
+
+    const recognition = new Recognition();
+    voiceTranscriptRef.current = "";
+    recognition.lang = navigator.language || "en-IN";
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((result) => result[0]?.transcript || "")
+        .join(" ")
+        .trim();
+      if (transcript) {
+        voiceTranscriptRef.current = transcript;
+        setInput(transcript);
+      }
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+      if (voiceModeRef.current) {
+        voiceModeRef.current = false;
+        setVoiceMode(false);
+        alert("Microphone issue. Please check Chrome microphone permission and try again.");
+      }
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+      const transcript = voiceTranscriptRef.current.trim();
+
+      if (voiceModeRef.current && transcript) {
+        window.setTimeout(() => composerFormRef.current?.requestSubmit(), 180);
+      } else if (voiceModeRef.current) {
+        window.setTimeout(() => {
+          if (voiceModeRef.current) startVoiceRecognition();
+        }, 350);
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+      if (voiceModeRef.current) {
+        voiceModeRef.current = false;
+        setVoiceMode(false);
+      }
+      alert("Microphone could not start. Please check browser microphone permission.");
+    }
+  }
+
+  function toggleVoiceInput() {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+    startVoiceRecognition();
+  }
+
+  function toggleVoiceMode() {
+    const next = !voiceModeRef.current;
+    voiceModeRef.current = next;
+    setVoiceMode(next);
+    if (next) {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      startVoiceRecognition();
+    } else {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    }
+  }
+
+  function speakAnswer(content: string) {
+    if (!("speechSynthesis" in window)) {
+      alert("Voice playback is not supported in this browser.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const plainText = content
+      .replace(/```[\s\S]*?```/g, " Code omitted. ")
+      .replace(/[#>*_`~\[\]()]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const utterance = new SpeechSynthesisUtterance(plainText);
+    utterance.lang = navigator.language || "en-IN";
+    utterance.rate = 1;
+    utterance.onend = () => {
+      if (voiceModeRef.current) {
+        window.setTimeout(() => {
+          if (voiceModeRef.current) startVoiceRecognition();
+        }, 250);
+      }
+    };
+    utterance.onerror = () => {
+      if (voiceModeRef.current) {
+        voiceModeRef.current = false;
+        setVoiceMode(false);
+      }
+    };
+    window.speechSynthesis.speak(utterance);
+  }
+
+  useEffect(() => {
+    return () => {
+      voiceModeRef.current = false;
+      recognitionRef.current?.stop();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    };
+  }, []);
+
 async function sendMessage(e: FormEvent) {
   e.preventDefault();
 
@@ -279,14 +451,24 @@ async function sendMessage(e: FormEvent) {
     }
 
     const answer = data.text || "No response received.";
-    const answerImages = Array.isArray(data.images) ? data.images : [];
+    const isFounderQuestion =
+      /who\s+(created|invented|made)\s+(you|billu\s*ai)|who\s+is\s+the\s+(creator|founder)\s+of\s+billu\s*ai|creator\s+of\s+billu\s*ai|founder\s+of\s+billu\s*ai/i.test(text) ||
+      /(ನಿಮ್ಮನ್ನು ಯಾರು (ಸೃಷ್ಟಿಸಿದರು|ರಚಿಸಿದರು)|ಬಿಲ್ಲು ಎಐ.*(ಸ್ಥಾಪಕರು|ಸೃಷ್ಟಿಕರ್ತರು))/i.test(text);
+    const answerImages = isFounderQuestion
+      ? [{
+          url: "/admin.png",
+          title: "Fazal Abdul Rahman Anas Bin Jamaluddin Al-Furqani — Founder & Creator of BILLU AI",
+          source: "BILLU AI",
+        }]
+      : Array.isArray(data.images) ? data.images : [];
+    const answerSources = Array.isArray(data.sources) ? data.sources : [];
 
     // Reveal the AI response gradually, like a professional chat interface.
     const words = answer.split(/(\s+)/);
     let visibleText = "";
 
-    for (let i = 0; i < words.length; i += 4) {
-      visibleText += words.slice(i, i + 4).join("");
+    for (let i = 0; i < words.length; i += 2) {
+      visibleText += words.slice(i, i + 2).join("");
 
       setMessages([
         ...nextMessages,
@@ -297,19 +479,21 @@ async function sendMessage(e: FormEvent) {
         },
       ]);
 
-      await new Promise((resolve) => setTimeout(resolve, 18));
+      await new Promise((resolve) => setTimeout(resolve, 26));
     }
 
     const assistantMessage: ChatMessage = {
       role: "assistant",
       content: answer,
       images: answerImages,
+      sources: answerSources,
     };
 
     const complete = [...nextMessages, assistantMessage];
 
     setMessages(complete);
     saveCurrentChat(complete);
+    if (voiceModeRef.current) speakAnswer(answer);
     setSelectedFiles([]);
     setExplainWithImages(false);
 
@@ -430,7 +614,41 @@ async function sendMessage(e: FormEvent) {
                 <div className={`message-bubble ${message.role === "user" ? "user-bubble" : "assistant-bubble"}`}>
                   {message.role === "assistant" ? <>
                     <ReactMarkdown>{message.content}</ReactMarkdown>
-                    {message.images?.length ? <div className="answer-images">{message.images.map((img, i) => <a key={i} href={img.url} target="_blank" rel="noreferrer"><img src={img.url} alt={img.title} /><span>{img.title}</span></a>)}</div> : null}
+                    {message.images?.length ? (
+                      <div className="answer-images">
+                        {message.images.map((img, i) => img.url === "/admin.png" ? (
+                          <div className="founder-image-card" key={`founder-${i}`}>
+                            <img src="/admin.png" alt="BILLU AI Founder — Fazal Abdul Rahman Anas Bin Jamaluddin Al-Furqani" />
+                            <span>{img.title}</span>
+                          </div>
+                        ) : (
+                          <a key={i} href={img.url} target="_blank" rel="noreferrer">
+                            <img src={img.url} alt={img.title} />
+                            <span>{img.title}</span>
+                          </a>
+                        ))}
+                      </div>
+                    ) : null}
+                    {message.sources?.length ? (
+                      <div className="answer-sources">
+                        <div className="answer-sources-heading">Sources</div>
+                        <div className="answer-sources-list">
+                          {message.sources.map((source, sourceIndex) => (
+                            <a key={`${source.url}-${sourceIndex}`} href={source.url} target="_blank" rel="noreferrer" className="answer-source-link" title={source.title}>
+                              <span className="source-number">{sourceIndex + 1}</span>
+                              <span className="source-link-text">
+                                <strong>{source.title}</strong>
+                                <small>{source.domain}</small>
+                              </span>
+                              <span className="source-external">↗</span>
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                    {message.content.trim() && (
+                      <button type="button" className="speak-answer-button" onClick={() => speakAnswer(message.content)} title="Listen to this answer">🔊 Listen</button>
+                    )}
                     {loading && index === messages.length - 1 && <span className="typing-cursor" />}
                   </> : message.content}
                 </div>
@@ -438,7 +656,7 @@ async function sendMessage(e: FormEvent) {
               {loading && messages[messages.length - 1]?.role === "user" && <div className="thinking"><span className="thinking-dots"><i /><i /><i /></span> BILLU AI is thinking...</div>}
             </div>}
 
-            <form onSubmit={sendMessage} className="billu-composer">
+            <form ref={composerFormRef} onSubmit={sendMessage} className="billu-composer">
               {selectedFiles.length > 0 && <div className="selected-files">{selectedFiles.map((file, i) => <div key={`${file.name}-${i}`} className="file-chip"><span>{file.type === "application/pdf" ? "PDF" : "IMG"}</span><b>{file.name}</b><button type="button" onClick={() => setSelectedFiles((old) => old.filter((_, index) => index !== i))}>×</button></div>)}</div>}
               <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} placeholder="Message BILLU AI..." rows={2} />
               <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple onChange={handleFileSelect} hidden />
@@ -454,6 +672,27 @@ async function sendMessage(e: FormEvent) {
                     <button type="button" onClick={() => { setShowPlusMenu(false); setShowPosterMaker(true); }}>✦　Professional Poster Maker <small>FREE</small></button>
                   </div>}
                 </div>
+                <button
+                  type="button"
+                  className={`voice-mode-button ${voiceMode ? "voice-mode-button-active" : ""}`}
+                  onClick={toggleVoiceMode}
+                  disabled={loading && !voiceMode}
+                  title={voiceMode ? "Turn off Voice Conversation" : "Start hands-free Voice Conversation"}
+                  aria-label={voiceMode ? "Turn off Voice Conversation" : "Start hands-free Voice Conversation"}
+                >
+                  <span className="voice-mode-icon">◉</span>
+                  {voiceMode ? "Voice on" : "Voice mode"}
+                </button>
+                <button
+                  type="button"
+                  className={`voice-button ${isListening ? "voice-button-active" : ""}`}
+                  onClick={toggleVoiceInput}
+                  disabled={loading}
+                  title={isListening ? "Stop voice input" : "Speak your message"}
+                  aria-label={isListening ? "Stop voice input" : "Speak your message"}
+                >
+                  {isListening ? "■" : "🎙"}
+                </button>
                 <button type="submit" className="send-button" disabled={loading || (!input.trim() && selectedFiles.length === 0)}>{loading ? "Thinking…" : "Send ↑"}</button>
               </div>
               <p className="composer-note">JPG, PNG, WEBP and PDF · Maximum 10 MB per file</p>
@@ -489,7 +728,7 @@ async function sendMessage(e: FormEvent) {
         </div>
       </div>}
 
-      <style jsx global>{`
+      <style>{`
         :root{color-scheme:dark;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
         html,body{min-height:100%;margin:0;background:#080c16}
         body{font-family:Arial,ui-sans-serif,system-ui,sans-serif}
@@ -550,8 +789,12 @@ async function sendMessage(e: FormEvent) {
         .assistant-bubble pre{overflow:auto;padding:14px;border-radius:12px;background:#0008;border:1px solid #ffffff18}
         .assistant-bubble code{background:#0005;padding:2px 5px;border-radius:5px;color:#bfdbfe}
         .assistant-bubble a{color:#8db5ff;text-decoration:underline}
-        .typing-cursor{display:inline-block;width:2px;height:18px;margin-left:4px;background:#a5b4fc;vertical-align:middle;animation:blink .8s steps(2,start) infinite}
-        @keyframes blink{to{visibility:hidden}}
+        .typing-cursor{display:inline-block;width:3px;height:19px;margin-left:5px;border-radius:3px;background:linear-gradient(180deg,#7dd3fc,#a78bfa);vertical-align:middle;box-shadow:0 0 12px #818cf8;animation:cursor-flicker .85s steps(2,start) infinite}
+        @keyframes cursor-flicker{to{opacity:.15}}
+        .assistant-bubble{animation:answer-arrive .42s cubic-bezier(.2,.8,.2,1) both}
+        @keyframes answer-arrive{from{opacity:0;transform:translateY(10px) scale(.99);filter:blur(3px)}to{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}
+        .assistant-bubble p,.assistant-bubble li{animation:answer-line-in .28s ease both}
+        @keyframes answer-line-in{from{opacity:.35;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
         .thinking{display:flex;align-items:center;gap:10px;color:#94a3b8;font-size:13px}
         .thinking-dots{display:flex;gap:4px;padding:9px 11px;border-radius:30px;background:#ffffff0c}
         .thinking-dots i{width:6px;height:6px;background:#a5b4fc;border-radius:50%;animation:bounce 1s infinite}
@@ -565,6 +808,32 @@ async function sendMessage(e: FormEvent) {
         .plus-wrap{position:relative}
         .plus-button{width:39px;height:39px;border:1px solid #ffffff2a;border-radius:50%;background:#ffffff10;font-size:25px;line-height:1}
         .send-button,.download-poster{padding:10px 19px;border-radius:12px;background:linear-gradient(135deg,#426cf0,#6654db);font-weight:650;box-shadow:0 6px 18px #415bdc38}
+        .voice-mode-button{display:inline-flex;align-items:center;gap:7px;height:40px;margin-left:auto;margin-right:8px;padding:0 13px;border:1px solid #7c8cff55;border-radius:22px;background:linear-gradient(135deg,#263b73aa,#443477aa);color:#dbeafe;font-size:12px;font-weight:650;white-space:nowrap;transition:all .2s}
+        .voice-mode-button:hover{border-color:#9baeff;background:linear-gradient(135deg,#3154a0,#59449a);transform:translateY(-1px)}
+        .voice-mode-icon{font-size:16px;color:#8be9ff}
+        .voice-mode-button-active{border-color:#39d5bd;background:linear-gradient(135deg,#075b65,#254d91);color:#fff;box-shadow:0 0 0 3px #22d3ee20,0 0 22px #22d3ee30}
+        .voice-mode-button:disabled{opacity:.45;cursor:not-allowed}
+        .voice-button{width:40px;height:40px;margin-right:10px;border:1px solid #ffffff2a;border-radius:50%;background:#ffffff10;color:#e2e8f0;font-size:18px;flex-shrink:0}
+        .voice-button:hover{background:#ffffff1c}
+        .voice-button-active{background:#dc3545;color:#fff;border-color:#ff8585;box-shadow:0 0 0 5px #dc354533;animation:voice-pulse 1.2s infinite}
+        .voice-button:disabled{opacity:.4;cursor:not-allowed}
+        @keyframes voice-pulse{50%{box-shadow:0 0 0 9px #dc354511}}
+        .speak-answer-button{display:inline-flex;align-items:center;gap:6px;margin-top:12px;padding:6px 10px;border:1px solid #ffffff20;border-radius:20px;background:#ffffff0b;color:#cbd5e1;font-size:12px}
+        .speak-answer-button:hover{background:#ffffff18;color:#fff}
+        .founder-image-card{width:100%;max-width:440px;overflow:hidden;border:1px solid #39c9ff66;border-radius:16px;background:linear-gradient(145deg,#071426,#102d56);box-shadow:0 12px 35px #0006}
+        .founder-image-card img{display:block;width:100%;height:auto;max-height:620px;object-fit:contain;background:#071426}
+        .founder-image-card span{display:block;padding:12px 14px;color:#dbeafe;font-size:13px;line-height:1.5}
+        .answer-sources{margin-top:16px;padding-top:12px;border-top:1px solid #ffffff18;max-width:760px}
+        .answer-sources-heading{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#a5b4fc;margin-bottom:9px}
+        .answer-sources-list{display:flex;flex-wrap:wrap;gap:8px}
+        .answer-source-link{display:flex;align-items:center;gap:9px;min-width:190px;max-width:310px;padding:9px 11px;border:1px solid #ffffff20;border-radius:12px;background:#ffffff08;color:#e2e8f0;text-decoration:none;transition:all .18s}
+        .answer-source-link:hover{background:#ffffff12;border-color:#7dd3fc88;transform:translateY(-1px)}
+        .source-number{display:grid;place-items:center;width:23px;height:23px;flex:0 0 23px;border-radius:7px;background:#334780;color:#dbeafe;font-size:11px;font-weight:700}
+        .source-link-text{display:flex;flex-direction:column;min-width:0;gap:3px}
+        .source-link-text strong{font-size:12px;line-height:1.3;white-space:normal}
+        .source-link-text small{font-size:10px;color:#94a3b8}
+        .source-external{margin-left:auto;color:#7dd3fc;font-size:15px}
+
         .send-button:disabled{opacity:.4;cursor:not-allowed}
         .composer-note,.disclaimer{padding:8px 4px 0;color:#64748b;font-size:11px}
         .disclaimer{text-align:center;margin-top:13px}
@@ -599,7 +868,7 @@ async function sendMessage(e: FormEvent) {
         .poster-controls input[type=range]{width:100%}.download-poster{width:100%;padding:13px}.poster-note{line-height:1.6}
         .canvas-area{display:flex;align-items:center;justify-content:center;min-height:420px;padding:12px;border:1px solid #ffffff15;border-radius:16px;background:#0005}
         .canvas-area canvas{max-width:100%;max-height:72vh;width:auto;height:auto;border-radius:8px;box-shadow:0 15px 45px #0009}
-        .cinema-intro{position:fixed;inset:0;z-index:99999;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;animation:intro-exit .8s ease 3.5s forwards}
+        .cinema-intro{position:fixed;inset:0;z-index:99999;background:#050817;display:flex;align-items:center;justify-content:center;overflow:hidden;isolation:isolate;animation:intro-exit .8s ease 3.5s forwards}
         .cinema-glow{position:absolute;width:700px;height:700px;border-radius:50%;background:radial-gradient(circle,#2396ff38,#821eff20,transparent 70%);filter:blur(35px);animation:glow-pulse 2s ease-in-out infinite alternate}
         .cinema-light{position:absolute;width:5px;height:160%;background:linear-gradient(transparent,#20d9ff,#8b35ff,transparent);box-shadow:0 0 25px #20d9ff,0 0 60px #963bff;transform:rotate(25deg) translateX(-100vw);animation:light-sweep 1.5s ease-out forwards}
         .intro-content{position:relative;z-index:2;text-align:center;opacity:0;transform:scale(.65);animation:logo-reveal 1.4s cubic-bezier(.2,.8,.2,1) .8s forwards}
